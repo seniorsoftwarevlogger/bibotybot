@@ -4,7 +4,7 @@ import { CONTENT_FIELDS, isTelegramServiceUser } from "./helpers.ts";
 import { joinEvent } from "./joinGate.ts";
 import { blockUser, deleteMessage } from "./lib.ts";
 import { notifyModAction } from "./modLog.ts";
-import { THRESHOLDS } from "./permissions.ts";
+import { ESTABLISHED_MESSAGE_COUNT } from "./permissions.ts";
 import {
   classifyProfileOpenAI,
   type ProfileFlags,
@@ -434,10 +434,12 @@ export function setupProfileGate(
   bot: Telegraf,
   {
     family,
+    hasBoost,
     classify = classifyProfileOpenAI,
     checkTimeoutMs = CHECK_TIMEOUT_MS,
   }: {
     family: () => string[];
+    hasBoost?: (chatId: number, userId: number) => Promise<boolean>;
     classify?: ClassifyProfile;
     checkTimeoutMs?: number;
   }
@@ -457,7 +459,7 @@ export function setupProfileGate(
     // Established members are not new accounts; the level middleware above has
     // already counted their messages.
     if (ctx.state?.boosted) return next();
-    if ((ctx.state?.level?.messageCount ?? 0) >= THRESHOLDS.react) return next();
+    if ((ctx.state?.level?.messageCount ?? 0) >= ESTABLISHED_MESSAGE_COUNT) return next();
 
     const doc = await withTimeout(checkAccount(ctx.telegram, user, classify), checkTimeoutMs);
     if (doc?.verdict !== "bot") return next();
@@ -490,6 +492,7 @@ export function setupProfileGate(
     ) {
       return next();
     }
+    if (await hasBoost?.(update.chat.id, user.id)) return next();
 
     const doc = await checkAccount(ctx.telegram, user, classify);
     if (doc?.verdict !== "bot") return next();

@@ -39,9 +39,8 @@ export function muteFor24h(telegram, chatId, userId) {
   });
 }
 
-// Bot API methods added in 9.x — deleteMessageReaction (and deleteAllMessageReactions)
-// aren't wrapped by Telegraf 4.16.3 yet, so we hit them through the raw callApi
-// escape hatch. Requires the bot to have the 'can_delete_messages' admin right.
+// Telegraf 4.16.3 doesn't wrap deleteMessageReaction yet. This method requires
+// the bot's can_delete_messages administrator permission.
 export function deleteUserReaction(telegram, chatId, messageId, userId) {
   return (telegram as any).callApi("deleteMessageReaction", {
     chat_id: chatId,
@@ -70,23 +69,6 @@ export function restrictReactionsFor(telegram, chatId, userId, durationMs) {
       can_send_other_messages: true,
       can_add_web_page_previews: true,
       can_react_to_messages: false,
-    },
-  });
-}
-
-export function restoreUserRights(telegram, chatId, userId) {
-  telegram.restrictChatMember(chatId, userId, {
-    permissions: {
-      can_send_messages: true,
-      can_send_audios: true,
-      can_send_documents: true,
-      can_send_photos: true,
-      can_send_videos: true,
-      can_send_video_notes: true,
-      can_send_voice_notes: true,
-      can_send_polls: true,
-      can_send_other_messages: true,
-      can_add_web_page_previews: true,
     },
   });
 }

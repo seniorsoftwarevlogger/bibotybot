@@ -31,6 +31,10 @@ describe("getRank", () => {
   it("returns the highest tier for large counts", () => {
     expect(getRank(1000)).toBe("TB");
   });
+  it("uses MB as the minimum rank while boosted", () => {
+    expect(getRank(0, true)).toBe("MB");
+    expect(getRank(100, true)).toBe("GB");
+  });
 });
 
 describe("THRESHOLDS", () => {
@@ -66,6 +70,17 @@ describe("getLevel", () => {
     expect(level.canReact).toBe(true);
     expect(level.canLink).toBe(false);
     expect(level.canMedia).toBe(false);
+  });
+
+  it("sees the first text even if a previous lookup found no messages", async () => {
+    const uid = nextUid();
+    const col = makeCollection(null);
+    const findOne = vi.mocked(col.findOne);
+    initPermissions({ collection: () => col } as unknown as Db);
+
+    expect((await getLevel(CHAT, uid)).canReact).toBe(false);
+    findOne.mockResolvedValueOnce({ messages: 1 });
+    expect((await getLevel(CHAT, uid)).canReact).toBe(true);
   });
 
   it("sets canLink when messages >= link threshold", async () => {

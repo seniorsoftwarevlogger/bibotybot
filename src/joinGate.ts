@@ -2,7 +2,7 @@ import type { Telegraf } from "telegraf";
 import { CONTENT_FIELDS } from "./helpers.ts";
 import { rulesList } from "./help.ts";
 import { blockUserUntil, deleteMessage, unbanUser } from "./lib.ts";
-import { THRESHOLDS } from "./permissions.ts";
+import { ESTABLISHED_MESSAGE_COUNT } from "./permissions.ts";
 import { isAdmin } from "./promote.ts";
 
 // Join gate for channel discussion groups. Commenting under a channel post
@@ -201,7 +201,7 @@ export function setupJoinGate(
 
     if (!isFreshJoiner(chatId, userId, freshJoinWindowMs)) return next();
     if (ctx.state?.boosted) return next();
-    if ((ctx.state?.level?.messageCount ?? 0) >= THRESHOLDS.react) return next();
+    if ((ctx.state?.level?.messageCount ?? 0) >= ESTABLISHED_MESSAGE_COUNT) return next();
 
     // Spam wins over the welcome gate: the spam check removes the message and
     // blocks the sender, so a captcha would only hang in the thread unanswered.

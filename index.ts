@@ -11,8 +11,8 @@ import {
   deleteMediaMessage,
   deleteMessage,
   restrictReactionsFor,
-  restoreUserRights,
 } from "./src/lib.ts";
+import { setupBoosts } from "./src/boosts.ts";
 import { classifyMessageOpenAI } from "./src/openaiClassifier.ts";
 import { initSpamShadow, logSpamShadow } from "./src/spamShadow.ts";
 import { initPromote, rememberUser, setupPromote } from "./src/promote.ts";
@@ -22,6 +22,7 @@ import { setupHelp } from "./src/help.ts";
 import { initUnlocks, setupUnlocks } from "./src/unlocks.ts";
 import { setupModLog } from "./src/modLog.ts";
 import { setupReactionGate } from "./src/reactionGate.ts";
+import { initReactionHistory } from "./src/reactionHistory.ts";
 import {
   clearAccount,
   initProfileGate,
@@ -29,7 +30,9 @@ import {
 } from "./src/profileGate.ts";
 import { initThreadRules, setupThreadRules, threadAllows } from "./src/threadRules.ts";
 import {
+  BOOST_RANK,
   EMOJI_LIMIT,
+  ESTABLISHED_MESSAGE_COUNT,
   getLevel,
   getRank,
   initPermissions,
@@ -37,7 +40,6 @@ import {
   THRESHOLDS,
 } from "./src/permissions.ts";
 import {
-  boostCacheKey,
   hasLinks,
   isChannelBot,
   isMe,
@@ -86,6 +88,8 @@ initUnlocks(mongo.db());
 // restart must not re-ask the model about every member, and an account an admin
 // vouched for must stay vouched for.
 initProfileGate(mongo.db());
+
+const reactionHistory = await initReactionHistory(mongo.db());
 
 // Store Jev shadow-mode comparisons for offline evaluation. Defaults to the
 // database from MONGODB_URI, the only one this user is allowed to write to.
@@ -156,30 +160,55 @@ setInterval(async () => {
     .then((users) => users.map((user) => user.username));
 }, 1000 * 60 * 60);
 
-const boostsCache = new Map();
-const assignedRanks = new Map<string, Rank>();
+const assignedRanks = new Map<string, { rank: Rank; request: Promise<void> }>();
 
 const goodCitizens = bloom.BloomFilter.create(1000000, 0.01);
 
 function applyRankTag(chatId: number, userId: number, rank: Rank) {
   const rankKey = `${chatId}:${userId}`;
-  if (assignedRanks.get(rankKey) === rank) return;
-  assignedRanks.set(rankKey, rank);
-  (bot.telegram as any)
-    .callApi("setChatMemberTag", { chat_id: chatId, user_id: userId, tag: rank ?? "" })
+  const previous = assignedRanks.get(rankKey);
+  if (previous?.rank === rank) return previous.request;
+
+  const request = (previous?.request ?? Promise.resolve())
+    .then(async () => {
+      await (bot.telegram as any).callApi("setChatMemberTag", {
+        chat_id: chatId,
+        user_id: userId,
+        tag: rank ?? "",
+      });
+    })
     .catch((error: unknown) => {
+      if (assignedRanks.get(rankKey)?.request === request) assignedRanks.delete(rankKey);
       console.error(`Failed to set rank tag "${rank}" for user ${userId} in chat ${chatId}:`, error);
     });
+  assignedRanks.set(rankKey, { rank, request });
+  return request;
 }
 
-bot.use(async (ctx, next) => {
-  const boosted = await boostedChannel(ctx);
-  const family = FAMILY.includes(ctx.message?.from?.username);
-  const id = ctx.message?.from?.id;
-  const chatId = ctx.chat?.id;
+const hasBoost = setupBoosts(bot, async (chatId, userId, boosted) => {
+  const level = await getLevel(chatId, userId);
+  const rank = getRank(level.messageCount, boosted);
+  if (rank !== null || assignedRanks.has(`${chatId}:${userId}`)) {
+    await applyRankTag(chatId, userId, rank);
+    return;
+  }
+  // A boost may expire after a restart. Clear a leftover MB tag on the member.
+  const member = await bot.telegram.getChatMember(chatId, userId);
+  if ("tag" in member && member.tag === BOOST_RANK) {
+    await applyRankTag(chatId, userId, null);
+  }
+});
 
-  const level =
-    id && chatId && ctx.message ? await getLevel(chatId, id) : null;
+bot.use(async (ctx, next) => {
+  const message = ctx.message;
+  if (!message) return next();
+
+  const family = FAMILY.includes(message.from?.username);
+  const id = message.from?.id;
+  const chatId = message.chat.id;
+  const [level, boosted] = id
+    ? await Promise.all([getLevel(chatId, id), hasBoost(chatId, id)])
+    : [null, false];
 
   console.log(
     `${id}: me ${isMe(ctx, myChannels)}, boosted ${boosted}, family ${family}, messages ${
@@ -189,7 +218,7 @@ bot.use(async (ctx, next) => {
     }, media ${level?.canMedia ?? "n/a"}`
   );
 
-  rememberUser(ctx.message?.from);
+  rememberUser(message.from);
 
   if (
     (isMe(ctx, myChannels) || family) &&
@@ -200,21 +229,23 @@ bot.use(async (ctx, next) => {
   )
     return; // stop processing
 
-  ctx.state = ctx.state || {};
   ctx.state.boosted = boosted;
 
-  if (level) {
+  if (level && id) {
     ctx.state.level = level;
 
-    const rank = getRank(level.messageCount);
-    if (rank !== null) applyRankTag(chatId, id, rank);
+    const rank = getRank(level.messageCount, boosted);
+    const senderTag = "sender_tag" in message ? message.sender_tag : undefined;
+    if (rank !== null || assignedRanks.has(`${chatId}:${id}`) || senderTag === BOOST_RANK) {
+      void applyRankTag(chatId, id, rank);
+    }
   }
 
   return next();
 });
 
 // Before the channel-post filter, so admins can /promote and /unban while posting as the channel.
-setupPromote(bot, { myChannels, applyRankTag });
+setupPromote(bot, { myChannels, applyRankTag, hasBoost });
 setupUnban(bot, { myChannels });
 setupThreadRules(bot, { myChannels });
 setupModLog(bot, {
@@ -228,7 +259,7 @@ setupModLog(bot, {
 // The profile gate runs before the join gate: an account that looks like a bot
 // is blocked rather than greeted with a captcha nobody will ever press, and a
 // clean newcomer reaches the captcha with their verdict already cached.
-setupProfileGate(bot, { family: () => FAMILY });
+setupProfileGate(bot, { family: () => FAMILY, hasBoost });
 
 // Join gate needs to register early: its message middleware must run before
 // the content gates below (links, media), and its chat_member handler before
@@ -240,11 +271,6 @@ setupJoinGate(bot, {
   family: () => FAMILY,
   spamCheck: handleSpam,
 });
-
-// Announces newly unlocked capabilities (reactions, links, media). Reads
-// ctx.state.level, so it must come after the level middleware; sitting after
-// the join gate means a message the captcha is holding announces nothing.
-setupUnlocks(bot);
 
 bot.use(async (ctx, next) => {
   console.debug("isChannelBot", isChannelBot(ctx));
@@ -283,22 +309,28 @@ async function replyWithStat(ctx) {
     return;
   }
 
-  const level = await getLevel(ctx.chat.id, target.id);
-  const boosted = await boostedUser(ctx.telegram, ctx.message, target.id);
+  const [level, boosted] = await Promise.all([
+    getLevel(ctx.chat.id, target.id),
+    hasBoost(ctx.chat.id, target.id),
+  ]);
   const family = Boolean(target.username && FAMILY.includes(target.username));
   const name = target.username ? `@${target.username}` : target.first_name;
-  const rank = getRank(level.messageCount);
+  const earnedRank = getRank(level.messageCount);
+  const rank = getRank(level.messageCount, boosted);
   const manual = level.override !== null && level.override > level.realMessageCount;
+  const rankNote = rank !== earnedRank
+    ? " (за буст канала)"
+    : manual ? " (назначен админом)" : "";
 
   await replyAndDeleteStat(
     ctx,
     [
       `Статистика ${name}:`,
       `Сообщений: ${level.realMessageCount}`,
-      `Ранг: ${rank ?? "—"}${manual ? " (назначен админом)" : ""}`,
-      `Реакции: ${level.canReact ? "можно" : `нужно ${THRESHOLDS.react}`}`,
-      `Ссылки: ${level.canLink ? "можно" : `нужно ${THRESHOLDS.link}`}`,
-      `Медиа: ${level.canMedia ? "можно" : `нужно ${THRESHOLDS.media}`}`,
+      `Ранг: ${rank ?? "—"}${rankNote}`,
+      `Реакции: ${level.canReact ? "можно" : "после первого текстового сообщения"}`,
+      `Ссылки: ${level.canLink || boosted ? "можно" : `после ${THRESHOLDS.link} сообщений или за буст канала`}`,
+      `Медиа: ${level.canMedia || boosted ? "можно" : `после ${THRESHOLDS.media} сообщений или за буст канала`}`,
       `Буст: ${boosted ? "есть" : "нет"}`,
       `Family: ${family ? "да" : "нет"}`,
     ].join("\n")
@@ -340,7 +372,7 @@ bot.on(message("text"), async (ctx, next) => {
     return next();
 
   const messageCount = ctx.state?.level?.messageCount ?? 0;
-  if (messageCount >= THRESHOLDS.react) {
+  if (messageCount >= ESTABLISHED_MESSAGE_COUNT) {
     // active member, just shy of the link threshold — soft delete, no mute
     deleteMessage(
       ctx,
@@ -513,7 +545,7 @@ bot.action(/del:/, async (ctx) => {
 
 // Reactions: the clown trap, and the early-reaction gate that removes the
 // reaction and privately explains the rule instead of muting anyone.
-setupReactionGate(bot, { family: () => FAMILY });
+setupReactionGate(bot, { family: () => FAMILY, history: reactionHistory });
 
 // Replicate ban across all chats
 bot.on("chat_member", async (ctx) => {
@@ -536,20 +568,6 @@ bot.on("chat_member", async (ctx) => {
   }
 });
 
-bot.on("chat_boost", (ctx) => {
-  console.log("chat_boost", JSON.stringify(ctx.update));
-  const userId = ctx.update.chat_boost.boost.source.user?.id;
-  restoreUserRights(ctx.telegram, ctx.chat.id, userId);
-  boostsCache.set(boostCacheKey(ctx.chat.id, userId), true);
-});
-
-bot.on("removed_chat_boost", (ctx) => {
-  console.log("removed_chat_boost", JSON.stringify(ctx.update));
-  const userId = ctx.update.removed_chat_boost.source.user?.id;
-  blockUser(ctx.telegram, ctx.chat.id, userId);
-  boostsCache.set(boostCacheKey(ctx.chat.id, userId), false);
-});
-
 // Delete media messages
 bot.on(
   anyOf(
@@ -567,16 +585,16 @@ bot.on(
     message("contact"),
     message("game")
   ),
-  async (ctx) => {
-    if (ctx.state?.boosted) return;
-    if (ctx.state?.level?.canMedia) return;
-    if (threadAllows(ctx.chat.id, ctx.message.message_thread_id, "media")) return;
+  async (ctx, next) => {
+    if (ctx.state?.boosted) return next();
+    if (ctx.state?.level?.canMedia) return next();
+    if (threadAllows(ctx.chat.id, ctx.message.message_thread_id, "media")) return next();
 
     const messageCount = ctx.state?.level?.messageCount ?? 0;
-    if (messageCount >= THRESHOLDS.react) {
+    if (messageCount >= ESTABLISHED_MESSAGE_COUNT) {
       deleteMediaMessage(ctx, {
         mute: false,
-        warning: `Медиа доступны после ${THRESHOLDS.media} сообщений. У вас ${messageCount}.`,
+        warning: `Медиа доступны после ${THRESHOLDS.media} сообщений или за буст канала.\nСообщений — ${messageCount}.`,
       });
       return;
     }
@@ -585,6 +603,9 @@ bot.on(
     return;
   }
 );
+
+// A removed or quarantined message must not trigger an unlock notice.
+setupUnlocks(bot);
 
 const launchOptions =
   typeof WEBHOOK_URL === "string"
@@ -624,6 +645,8 @@ bot.launch(
       "edited_message",
       "callback_query",
       "message_reaction",
+      "chat_boost",
+      "removed_chat_boost",
     ],
   },
   () => console.log("BOT STARTED")
@@ -632,35 +655,3 @@ bot.launch(
 // Enable graceful stop
 process.once("SIGINT", () => bot.stop("SIGINT"));
 process.once("SIGTERM", () => bot.stop("SIGTERM"));
-
-async function boostedChannel(ctx) {
-  // `ctx.message` is a prototype getter in Telegraf, not an own property, so
-  // hasOwnProperty("message") is always false — check the message itself.
-  // Without this the boost bypass never fired and edits from boosted users
-  // would be deleted by the link/media gates.
-  const userId = ctx.message?.from?.id;
-  if (!userId) return false;
-
-  return boostedUser(ctx.telegram, ctx.message, userId);
-}
-
-async function boostedUser(telegram, message, userId) {
-  const channelId =
-    message.reply_to_message?.sender_chat?.id || "@seniorsoftwarevlogger";
-  const cacheKey = boostCacheKey(channelId, userId);
-
-  const cacheHit = boostsCache.get(cacheKey);
-  if (cacheHit !== undefined) return cacheHit;
-
-  const boostsById = (await telegram
-    .getUserChatBoosts(channelId, userId)
-    .catch((e) => console.log(e))) || { boosts: [] };
-
-  const boosted = !!boostsById.boosts?.some(
-    (b) => b.expiration_date * 1000 > Date.now()
-  );
-
-  boostsCache.set(cacheKey, boosted);
-
-  return boosted;
-}

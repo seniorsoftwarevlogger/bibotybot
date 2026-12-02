@@ -1,6 +1,6 @@
 import type { Telegraf } from "telegraf";
 import { QUARANTINE_CHAT } from "./lib.ts";
-import { EMOJI_LIMIT, RANKS, THRESHOLDS } from "./permissions.ts";
+import { BOOST_RANK, EMOJI_LIMIT, RANKS, THRESHOLDS } from "./permissions.ts";
 
 // The bot's front door. Members had no way to read the rules except by
 // breaking one, and a private chat with the bot answered with a raw JSON dump
@@ -17,9 +17,9 @@ const rankLine = [...RANKS]
 // The bullets quoted by both /rules and the join-gate captcha.
 export function rulesList(): string[] {
   return [
-    `• реакции — после ${THRESHOLDS.react} сообщений;`,
+    "• реакции — после первого текстового сообщения;",
     `• ссылки — после ${THRESHOLDS.link} сообщений или за буст канала;`,
-    `• медиа — после ${THRESHOLDS.media} сообщений;`,
+    `• медиа — после ${THRESHOLDS.media} сообщений или за буст канала (ранг\u00A0${BOOST_RANK});`,
     `• не больше ${EMOJI_LIMIT} кастомных эмодзи в одном сообщении;`,
     "• спам и реклама — автоматическая блокировка;",
     "• писать от имени канала и отвечать ссылками на чужие посты нельзя.",

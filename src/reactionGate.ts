@@ -1,7 +1,9 @@
 import type { Telegraf } from "telegraf";
+import type { ReactionType } from "telegraf/types";
 import { deleteUserReaction, muteFor24h, sendEphemeralMessage } from "./lib.ts";
 import { notifyModAction } from "./modLog.ts";
-import { getLevel, THRESHOLDS, type Level } from "./permissions.ts";
+import { getLevel } from "./permissions.ts";
+import type { ReactionHistory } from "./reactionHistory.ts";
 
 // Reactions are gated behind a small message threshold to keep reaction farms
 // out. An early tap is a mistake rather than an attack, so the gate removes the
@@ -14,51 +16,102 @@ const CLOWN_REACTION = "🤡";
 const NOTICE_COOLDOWN_MS = 60 * 60 * 1000;
 const SWEEP_INTERVAL_MS = 10 * 60 * 1000;
 
-type Reaction = { type: string; emoji?: string };
-
-type ReactionUpdate = {
-  chat: { id: number };
-  message_id: number;
-  user?: { id: number; first_name?: string; username?: string };
-  old_reaction?: Reaction[];
-  new_reaction?: Reaction[];
-};
-
-const notices = new Map<string, number>();
-
-function isClownReaction(reaction: Reaction) {
+function isClownReaction(reaction: ReactionType) {
   return reaction.type === "emoji" && reaction.emoji === CLOWN_REACTION;
 }
 
-export function earlyReactionNotice(level: Level): string {
+function reactionKey(reaction: ReactionType) {
+  if (reaction.type === "emoji") return reaction.emoji;
+  return reaction.custom_emoji_id;
+}
+
+function earlyReactionNotice(): string {
   return [
-    `Правила чата: реакции доступны после ${THRESHOLDS.react} сообщений — у вас ${level.messageCount}.`,
-    "Ваша реакция удалена.",
+    "Реакция удалена. Поставить её можно после первого текстового сообщения.",
     "",
-    "Полный список правил: /rules. Ваш прогресс: /stat.",
+    "/rules — правила чата.",
+    "/stat — ваша статистика.",
   ].join("\n");
 }
 
 export function setupReactionGate(
   bot: Telegraf,
-  { family }: { family: () => string[] }
+  { family, history }: { family: () => string[]; history: ReactionHistory }
 ) {
+  const notices = new Map<string, number>();
+
+  async function forget(chatId: number, userId: number, messageId: number, date: number) {
+    await history.forget(chatId, userId, messageId, date).catch((error) => {
+      console.error("reactionGate: failed to forget a reaction", error);
+    });
+  }
+
+  async function removeReaction(
+    telegram: Telegraf["telegram"],
+    chatId: number,
+    userId: number,
+    messageId: number,
+    date: number
+  ): Promise<boolean> {
+    try {
+      await deleteUserReaction(telegram, chatId, messageId, userId);
+    } catch (error) {
+      console.error(
+        `Failed to delete reaction by user ${userId} on message ${messageId} in ${chatId}:`,
+        error
+      );
+      return false;
+    }
+    await forget(chatId, userId, messageId, date);
+    return true;
+  }
+
+  bot.on("chat_member", async (ctx, next) => {
+    const { chat, from, date, old_chat_member, new_chat_member } = ctx.update.chat_member;
+    const userId = new_chat_member.user.id;
+    if (chat.type !== "group" && chat.type !== "supergroup") return next();
+    if (new_chat_member.status !== "kicked" || old_chat_member.status === "kicked") return next();
+    if (from.id === userId) return next();
+
+    try {
+      const reactions = await history.recordBan(chat.id, userId, date);
+      for (const { message_id: messageId } of reactions) {
+        if (messageId !== undefined) {
+          await removeReaction(ctx.telegram, chat.id, userId, messageId, date);
+        }
+      }
+    } catch (error) {
+      console.error(`reactionGate: failed to load reactions for ${userId} in ${chat.id}`, error);
+    }
+    return next();
+  });
+
   bot.on("message_reaction", async (ctx) => {
-    const upd = ctx.update.message_reaction as ReactionUpdate | undefined;
-    const userId = upd?.user?.id;
-    if (!upd || !userId) return; // anonymous channel reactions are not attributed to a user
+    const { chat, user, message_id: messageId, date, old_reaction, new_reaction } =
+      ctx.update.message_reaction;
+    if (!user || (chat.type !== "group" && chat.type !== "supergroup")) return;
+    const { id: userId } = user;
+    const chatId = chat.id;
 
-    if (upd.user?.username && family().includes(upd.user.username)) return;
+    if (new_reaction.length === 0) {
+      await forget(chatId, userId, messageId, date);
+      return;
+    }
+    const previous = new Set(old_reaction.map(reactionKey));
+    const added = new_reaction.filter((reaction) => !previous.has(reactionKey(reaction)));
+    if (added.length === 0) return;
 
-    const chatId = upd.chat.id;
-    const oldReactions = upd.old_reaction || [];
-    const newReactions = upd.new_reaction || [];
+    const banned = await history.remember(chatId, userId, messageId, date).catch((error) => {
+      console.error("reactionGate: failed to record a reaction", error);
+      return false;
+    });
+    if (banned) {
+      await removeReaction(ctx.telegram, chatId, userId, messageId, date);
+      return;
+    }
+    if (user.username && family().includes(user.username)) return;
 
-    const hadClownReaction = oldReactions.some(isClownReaction);
-    const addedClownReaction =
-      !hadClownReaction && newReactions.some(isClownReaction);
-
-    if (addedClownReaction) {
+    if (added.some(isClownReaction)) {
       console.log(
         `Clown reaction trap: muting user ${userId} in chat ${chatId} for 24 hours`
       );
@@ -68,50 +121,39 @@ export function setupReactionGate(
           error
         );
       });
-      notifyModAction(ctx.telegram, {
+      await notifyModAction(ctx.telegram, {
         action: "mute24h",
         target: {
           kind: "user",
           id: userId,
-          first_name: upd.user?.first_name,
-          username: upd.user?.username,
+          first_name: user.first_name,
+          username: user.username,
         },
         chatId,
-        chatTitle: ctx.chat?.title,
+        chatTitle: chat.title,
         reason: "🤡-реакция (клоунская ловушка)",
       });
       return;
     }
 
-    const reactionAdded = newReactions.length > oldReactions.length;
-    if (!reactionAdded) return;
-
     const level = await getLevel(chatId, userId);
     if (level.canReact) return;
 
-    const messageId = upd.message_id;
-    await deleteUserReaction(ctx.telegram, chatId, messageId, userId).catch(
-      (error) => {
-        console.error(
-          `Failed to delete reaction by user ${userId} on message ${messageId}:`,
-          error
-        );
-      }
-    );
+    if (!(await removeReaction(ctx.telegram, chatId, userId, messageId, date))) return;
 
     const key = `${chatId}:${userId}`;
     const now = Date.now();
     if ((notices.get(key) ?? 0) > now) return;
 
     console.log(
-      `reactionGate: removed early reaction by ${userId} in chat ${chatId} (${level.messageCount}/${THRESHOLDS.react} messages)`
+      `reactionGate: removed early reaction by ${userId} in chat ${chatId}`
     );
     try {
       await sendEphemeralMessage(
         ctx.telegram,
         chatId,
         userId,
-        earlyReactionNotice(level)
+        earlyReactionNotice()
       );
     } catch (error) {
       // Nothing reached the member, so don't start the cooldown — the next

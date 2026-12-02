@@ -1,5 +1,6 @@
 import type { Collection, Db } from "mongodb";
 import type { Telegraf } from "telegraf";
+import { CONTENT_FIELDS } from "./helpers.ts";
 import { sendEphemeralMessage } from "./lib.ts";
 import type { Level } from "./permissions.ts";
 
@@ -39,6 +40,15 @@ export function initUnlocks(db: Db) {
 }
 
 export function unlockText(caps: Capability[], messageCount: number): string {
+  if (messageCount === 1 && caps.length === 1 && caps[0] === "react") {
+    return [
+      "🔓 Теперь вы можете ставить реакции на сообщения.",
+      "",
+      "/rules — правила чата.",
+      "/stat — ваша статистика.",
+    ].join("\n");
+  }
+
   const names = CAPABILITIES.filter((capability) =>
     caps.includes(capability.key)
   ).map((capability) => `• ${capability.what}`);
@@ -131,9 +141,11 @@ export function setupUnlocks(bot: Telegraf) {
   // Registered after the level middleware, which is what fills ctx.state.level
   // and also stops the chain for the bot's own channels and the family.
   bot.use(async (ctx, next) => {
+    const message = ctx.message;
+    if (!message || !CONTENT_FIELDS.some((field) => field in message)) return next();
     const level = ctx.state?.level;
-    const userId = ctx.message?.from?.id;
-    if (level && userId && ctx.chat && !ctx.message?.from?.is_bot) {
+    const userId = message.from?.id;
+    if (level && userId && ctx.chat && !message.from?.is_bot) {
       await announceUnlocks(ctx.telegram, ctx.chat.id, userId, level);
     }
     return next();

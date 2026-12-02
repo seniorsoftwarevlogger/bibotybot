@@ -1,10 +1,13 @@
 import type { Collection, Db } from "mongodb";
 
 export const THRESHOLDS = {
-  react: 5,
+  react: 1,
   link: 20,
   media: 50,
 } as const;
+
+export const ESTABLISHED_MESSAGE_COUNT = 5;
+export const BOOST_RANK = "MB";
 
 // Custom emojis allowed in a single message before the flood gate kicks in.
 // Lives with the thresholds because /rules quotes it to members.
@@ -13,15 +16,16 @@ export const EMOJI_LIMIT = 5;
 export const RANKS = [
   { count: 500, tag: "TB" },
   { count: 100, tag: "GB" },
-  { count: 50, tag: "MB" },
+  { count: THRESHOLDS.media, tag: BOOST_RANK },
   { count: 10, tag: "kB" },
 ] as const;
 
 export type Rank = (typeof RANKS)[number]["tag"] | null;
 
-export function getRank(messageCount: number): Rank {
+export function getRank(messageCount: number, boosted = false): Rank {
+  const count = boosted ? Math.max(messageCount, THRESHOLDS.media) : messageCount;
   for (const rank of RANKS) {
-    if (messageCount >= rank.count) return rank.tag;
+    if (count >= rank.count) return rank.tag;
   }
   return null;
 }
@@ -92,7 +96,9 @@ export async function getLevel(chatId: number, userId: number): Promise<Level> {
     canMedia: count >= THRESHOLDS.media,
   };
 
-  cache.set(key, { level, expiresAt: now + CACHE_TTL_MS });
+  // Achivator may receive the first text after we do. A cached zero would
+  // keep blocking reactions even after it has recorded that message.
+  if (level.canReact) cache.set(key, { level, expiresAt: now + CACHE_TTL_MS });
   return level;
 }
 

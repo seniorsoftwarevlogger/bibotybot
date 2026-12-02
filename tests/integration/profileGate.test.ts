@@ -20,7 +20,7 @@ import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import type { Collection, Db } from "mongodb";
 
-import { getLevel, initPermissions, THRESHOLDS } from "../../src/permissions.ts";
+import { ESTABLISHED_MESSAGE_COUNT, getLevel, initPermissions } from "../../src/permissions.ts";
 import {
   initProfileGate,
   setupProfileGate,
@@ -389,11 +389,11 @@ describe("profile gate on a message", () => {
     expect(methods()).not.toContain("restrictChatMember");
   });
 
-  it("skips members who are past the reaction threshold", async () => {
+  it("skips established members", async () => {
     const userId = 21008;
     profiles.set(userId, BOT_PROFILE);
     const { bot, classify, reached } = buildBot({
-      messageCount: THRESHOLDS.react,
+      messageCount: ESTABLISHED_MESSAGE_COUNT,
       verdict: flags(BOT_FLAGS),
     });
 

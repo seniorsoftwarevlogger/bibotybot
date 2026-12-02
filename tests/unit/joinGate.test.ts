@@ -46,7 +46,7 @@ describe("captchaText", () => {
     expect(text).toContain("«Senior Software Vlogger»");
     expect(text).toContain("удалено и сохранено в карантине");
     expect(text).toContain("нажмите кнопку");
-    expect(text).toContain(`после ${THRESHOLDS.react} сообщений`);
+    expect(text).toContain("реакции — после первого текстового сообщения");
     expect(text).toContain(`после ${THRESHOLDS.link} сообщений`);
     expect(text).toContain(`после ${THRESHOLDS.media} сообщений`);
     expect(text).toContain("5 кастомных эмодзи");

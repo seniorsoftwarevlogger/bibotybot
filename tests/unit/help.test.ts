@@ -7,9 +7,9 @@ describe("rulesText", () => {
   it("quotes the limits the gates actually enforce", () => {
     const text = rulesText("Test Chat");
     expect(text).toContain("Правила чата «Test Chat»");
-    expect(text).toContain(`после ${THRESHOLDS.react} сообщений`);
+    expect(text).toContain("реакции — после первого текстового сообщения");
     expect(text).toContain(`после ${THRESHOLDS.link} сообщений`);
-    expect(text).toContain(`после ${THRESHOLDS.media} сообщений`);
+    expect(text).toContain(`после ${THRESHOLDS.media} сообщений или за буст канала (ранг\u00A0MB)`);
     expect(text).toContain(`${EMOJI_LIMIT} кастомных эмодзи`);
     expect(text).toContain(QUARANTINE_CHAT);
     expect(text).toContain("/stat");

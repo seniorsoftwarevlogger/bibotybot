@@ -175,9 +175,11 @@ export function setupPromote(
   {
     myChannels,
     applyRankTag,
+    hasBoost = async () => false,
   }: {
     myChannels: string[];
     applyRankTag: (chatId: number, userId: number, rank: Rank) => void;
+    hasBoost?: (chatId: number, userId: number) => Promise<boolean>;
   }
 ) {
   bot.command("promote", async (ctx, next) => {
@@ -220,12 +222,17 @@ export function setupPromote(
       user = { id: userId, first_name: target.username, username: target.username };
     }
 
-    const level = await getLevel(chatId, user.id);
-    const rank = getRank(level.messageCount);
+    const [level, boosted] = await Promise.all([
+      getLevel(chatId, user.id),
+      hasBoost(chatId, user.id),
+    ]);
+    const rank = getRank(level.messageCount, boosted);
+    const boostNote = rank !== getRank(level.messageCount) ? " (за буст канала)" : "";
     await ctx.reply(
       [
         `Уровень для ${displayName(user)}`,
-        `Сейчас: ${rank ?? "—"}, сообщений: ${level.realMessageCount}` +
+        `Сейчас: ${rank ?? "—"}${boostNote}`,
+        `Сообщений: ${level.realMessageCount}` +
           (level.override !== null ? `, назначено вручную: ${level.override}` : ""),
       ].join("\n"),
       { reply_markup: promoteKeyboard(user.id) }
@@ -278,14 +285,20 @@ export function setupPromote(
       return;
     }
 
-    const level = await getLevel(chatId, parsed.userId);
-    const rank = getRank(level.messageCount);
+    const [level, boosted] = await Promise.all([
+      getLevel(chatId, parsed.userId),
+      hasBoost(chatId, parsed.userId),
+    ]);
+    const rank = getRank(level.messageCount, boosted);
     applyRankTag(chatId, parsed.userId, rank);
 
-    const text =
+    let text =
       parsed.action === "set"
         ? `${name} получил уровень ${rank ?? "—"}.`
         : `${name}: ручной уровень сброшен, сейчас ${rank ?? "—"}.`;
+    if (parsed.action === "set" && rank !== getRank(level.messageCount)) {
+      text = `Для ${name} назначен ранг ${parsed.rank.tag}. Сейчас действует ${rank} за буст канала.`;
+    }
     console.log(
       `promote: ${ctx.callbackQuery.from.id} ${parsed.action} ${parsed.userId} in ${chatId} -> ${rank}`
     );

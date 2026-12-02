@@ -22,7 +22,7 @@ import type { OpenAI } from "openai";
 import type { Collection, Db } from "mongodb";
 
 import { classifyMessageOpenAI } from "../../src/openaiClassifier.ts";
-import { getLevel, initPermissions, invalidate, THRESHOLDS } from "../../src/permissions.ts";
+import { ESTABLISHED_MESSAGE_COUNT, getLevel, initPermissions, invalidate, THRESHOLDS } from "../../src/permissions.ts";
 import {
   blockUser,
   deleteMediaMessage,
@@ -36,6 +36,8 @@ import { initPromote, rememberUser, setupPromote } from "../../src/promote.ts";
 import { setupUnban } from "../../src/unban.ts";
 import { setupJoinGate } from "../../src/joinGate.ts";
 import { setupReactionGate } from "../../src/reactionGate.ts";
+import { initReactionHistory } from "../../src/reactionHistory.ts";
+import { setupBoosts } from "../../src/boosts.ts";
 import { setupHelp } from "../../src/help.ts";
 import { initUnlocks, setupUnlocks } from "../../src/unlocks.ts";
 import { notifyModAction, setupModLog } from "../../src/modLog.ts";
@@ -986,9 +988,9 @@ describe("join gate", () => {
     expect(calledMethods()).not.toContain("deleteMessage");
   });
 
-  it("lets a member established enough to react skip the captcha", async () => {
+  it("lets an established member skip the captcha", async () => {
     const userId = NEW_USER_ID + 4;
-    const bot = buildJoinGateBot(THRESHOLDS.react);
+    const bot = buildJoinGateBot(ESTABLISHED_MESSAGE_COUNT);
 
     await bot.handleUpdate(joinUpdate(userId));
     await bot.handleUpdate(textUpdate(userId, MSG_ID));
@@ -1748,6 +1750,85 @@ describe("unlock notices", () => {
   });
 });
 
+describe("channel boost", () => {
+  const CHANNEL_ID = -1009876543210;
+  const BOOSTER_ID = 10001;
+  const channel = { id: CHANNEL_ID, type: "channel", title: "Test Channel" };
+  const boostDate = Math.floor(Date.now() / 1000);
+  const source = {
+    source: "premium",
+    user: { id: BOOSTER_ID, is_bot: false, first_name: "Booster" },
+  };
+  const boost = { boost_id: "one", add_date: boostDate, expiration_date: boostDate + 30, source };
+
+  function buildBoostBot() {
+    let activeBoosts: (typeof boost)[] = [];
+    server.use(
+      http.post(`https://api.telegram.org/bot${TOKEN}/getChat`, async ({ request }) => {
+        const { chat_id } = await request.json() as { chat_id: number };
+        const chat = chat_id === CHANNEL_ID
+          ? { ...channel, linked_chat_id: CHAT_ID }
+          : { id: CHAT_ID, type: "supergroup", title: "Test Chat", linked_chat_id: CHANNEL_ID };
+        return HttpResponse.json({ ok: true, result: chat });
+      }),
+      http.post(`https://api.telegram.org/bot${TOKEN}/getUserChatBoosts`, async ({ request }) => {
+        const { chat_id, user_id } = await request.json() as { chat_id: number; user_id: number };
+        expect(chat_id).toBe(CHANNEL_ID);
+        expect(user_id).toBe(BOOSTER_ID);
+        return HttpResponse.json({ ok: true, result: { boosts: activeBoosts } });
+      })
+    );
+
+    const bot = new Telegraf(TOKEN);
+    bot.botInfo = { id: 1, is_bot: true, first_name: "Bot", username: "bibotybot" } as any;
+    const updateRank = vi.fn().mockResolvedValue(undefined);
+    const hasBoost = setupBoosts(bot, updateRank);
+    return {
+      bot,
+      updateRank,
+      hasBoost: () => hasBoost(CHAT_ID, BOOSTER_ID),
+      setBoosts: (boosts: (typeof boost)[]) => { activeBoosts = boosts; },
+    };
+  }
+
+  it("uses the group's linked channel and stops granting access when the boost expires", async () => {
+    const { hasBoost, setBoosts } = buildBoostBot();
+    const now = vi.spyOn(Date, "now").mockReturnValue(boostDate * 1000);
+    try {
+      setBoosts([boost]);
+      expect(await hasBoost()).toBe(true);
+      now.mockReturnValue(boost.expiration_date * 1000);
+      expect(await hasBoost()).toBe(false);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
+  it("refreshes the linked group's rank on boost updates, including partial removals", async () => {
+    const { bot, hasBoost, setBoosts, updateRank } = buildBoostBot();
+    expect(await hasBoost()).toBe(false);
+
+    const otherBoost = { ...boost, boost_id: "two" };
+    setBoosts([boost, otherBoost]);
+    await bot.handleUpdate({ update_id: 1, chat_boost: { chat: channel, boost } } as any);
+    expect(updateRank).toHaveBeenLastCalledWith(CHAT_ID, BOOSTER_ID, true);
+    expect(await hasBoost()).toBe(true);
+
+    const removed = (boost_id: string, update_id: number) => ({
+      update_id,
+      removed_chat_boost: { chat: channel, source, boost_id, remove_date: boostDate },
+    } as any);
+    setBoosts([otherBoost]);
+    await bot.handleUpdate(removed(boost.boost_id, 2));
+    expect(updateRank).toHaveBeenLastCalledWith(CHAT_ID, BOOSTER_ID, true);
+
+    setBoosts([]);
+    await bot.handleUpdate(removed(otherBoost.boost_id, 3));
+    expect(updateRank).toHaveBeenLastCalledWith(CHAT_ID, BOOSTER_ID, false);
+    expect(await hasBoost()).toBe(false);
+  });
+});
+
 // ── Reaction gate ─────────────────────────────────────────────────────────────
 
 describe("reaction gate", () => {
@@ -1755,7 +1836,43 @@ describe("reaction gate", () => {
   const thumbsUp = [{ type: "emoji", emoji: "👍" }];
   const clown = [{ type: "emoji", emoji: "🤡" }];
 
-  function buildReactionBot(messageCount: number, family: string[] = []) {
+  type Activity = { _id: string; date: Date; chat_id?: number; user_id?: number; message_id?: number };
+  type ActivityFilter = Partial<Omit<Activity, "date">> & { date?: { $gte?: Date; $lte?: Date } };
+
+  function makeHistoryDb(): Db {
+    const documents = new Map<string, Activity>();
+    function find(filter: ActivityFilter) {
+      const { date, ...exact } = filter;
+      return [...documents.values()].filter((doc) =>
+        Object.entries(exact).every(([key, value]) => doc[key as keyof Activity] === value)
+        && (!date?.$gte || doc.date >= date.$gte)
+        && (!date?.$lte || doc.date <= date.$lte)
+      );
+    }
+
+    return {
+      collection: () => ({
+        createIndexes: async () => [],
+        find: (filter: ActivityFilter) => ({ toArray: async () => find(filter) }),
+        findOne: async (filter: ActivityFilter) => find(filter)[0] ?? null,
+        updateOne: async (
+          { _id }: { _id: string },
+          update: { $max: { date: Date }; $setOnInsert?: Partial<Activity> }
+        ) => {
+          const current = documents.get(_id);
+          const date = update.$max.date;
+          if (!current) documents.set(_id, { ...update.$setOnInsert, _id, date });
+          else if (current.date < date) current.date = date;
+        },
+        deleteOne: async (filter: ActivityFilter) => {
+          const doc = find(filter)[0];
+          if (doc) documents.delete(doc._id);
+        },
+      }),
+    } as unknown as Db;
+  }
+
+  async function buildReactionBot(messageCount: number, family: string[] = [], db = makeHistoryDb()) {
     initPermissions(makeDbStub(messageCount));
     const bot = new Telegraf(TOKEN);
     bot.botInfo = {
@@ -1764,7 +1881,7 @@ describe("reaction gate", () => {
       first_name: "Bot",
       username: "bibotybot",
     } as any;
-    setupReactionGate(bot, { family: () => family });
+    setupReactionGate(bot, { family: () => family, history: await initReactionHistory(db) });
     return bot;
   }
 
@@ -1772,13 +1889,18 @@ describe("reaction gate", () => {
     userId: number,
     messageId: number,
     newReaction: { type: string; emoji?: string }[],
-    opts: { old?: { type: string; emoji?: string }[]; username?: string } = {}
+    opts: {
+      old?: { type: string; emoji?: string }[];
+      username?: string;
+      chatId?: number;
+      date?: number;
+    } = {}
   ) {
     return {
       update_id: 60,
       message_reaction: {
-        chat: { id: CHAT_ID, type: "supergroup", title: "Test Chat" },
-        date: Math.floor(Date.now() / 1000),
+        chat: { id: opts.chatId ?? CHAT_ID, type: "supergroup", title: "Test Chat" },
+        date: opts.date ?? Math.floor(Date.now() / 1000),
         message_id: messageId,
         user: {
           id: userId,
@@ -1792,9 +1914,23 @@ describe("reaction gate", () => {
     } as any;
   }
 
+  function memberUpdate(userId: number, date: number, status: "left" | "kicked" = "kicked") {
+    const user = { id: userId, is_bot: false, first_name: "React" };
+    return {
+      update_id: 61,
+      chat_member: {
+        chat: { id: CHAT_ID, type: "supergroup", title: "Test Chat" },
+        date,
+        from: { id: ADMIN_ID, is_bot: false, first_name: "Admin" },
+        old_chat_member: { user, status: "member" },
+        new_chat_member: { user, status, until_date: 0 },
+      },
+    } as any;
+  }
+
   it("removes an early reaction and explains the rule privately, with no mute", async () => {
     const userId = REACT_USER + 1;
-    const bot = buildReactionBot(0);
+    const bot = await buildReactionBot(0);
 
     await bot.handleUpdate(reactionUpdate(userId, MSG_ID, thumbsUp));
 
@@ -1810,7 +1946,7 @@ describe("reaction gate", () => {
     expect(notice?.body.ephemeral_message_parameters).toEqual({
       receiver_user_id: userId,
     });
-    expect(notice?.body.text).toContain(`после ${THRESHOLDS.react} сообщений`);
+    expect(notice?.body.text).toContain("после первого текстового сообщения");
     expect(notice?.body.text).toContain("/rules");
 
     // Nobody is muted and nothing reaches the mod log — there is nothing to lift.
@@ -1819,7 +1955,7 @@ describe("reaction gate", () => {
 
   it("keeps removing early reactions but repeats the notice at most once an hour", async () => {
     const userId = REACT_USER + 2;
-    const bot = buildReactionBot(0);
+    const bot = await buildReactionBot(0);
 
     await bot.handleUpdate(reactionUpdate(userId, MSG_ID, thumbsUp));
     capturedCalls.length = 0;
@@ -1833,7 +1969,7 @@ describe("reaction gate", () => {
 
   it("tries the notice again when the first delivery fails", async () => {
     const userId = REACT_USER + 7;
-    const bot = buildReactionBot(0);
+    const bot = await buildReactionBot(0);
 
     server.use(
       http.post(`https://api.telegram.org/bot${TOKEN}/sendMessage`, () =>
@@ -1858,9 +1994,9 @@ describe("reaction gate", () => {
     });
   });
 
-  it("leaves a member who earned reactions alone", async () => {
+  it("allows a reaction after one text message", async () => {
     const userId = REACT_USER + 3;
-    const bot = buildReactionBot(THRESHOLDS.react);
+    const bot = await buildReactionBot(1);
 
     await bot.handleUpdate(reactionUpdate(userId, MSG_ID, thumbsUp));
 
@@ -1869,7 +2005,7 @@ describe("reaction gate", () => {
 
   it("ignores a reaction the member already had", async () => {
     const userId = REACT_USER + 4;
-    const bot = buildReactionBot(0);
+    const bot = await buildReactionBot(0);
 
     await bot.handleUpdate(
       reactionUpdate(userId, MSG_ID, thumbsUp, { old: thumbsUp })
@@ -1880,7 +2016,7 @@ describe("reaction gate", () => {
 
   it("ignores the family", async () => {
     const userId = REACT_USER + 5;
-    const bot = buildReactionBot(0, ["family_guy"]);
+    const bot = await buildReactionBot(0, ["family_guy"]);
 
     await bot.handleUpdate(
       reactionUpdate(userId, MSG_ID, thumbsUp, { username: "family_guy" })
@@ -1891,7 +2027,7 @@ describe("reaction gate", () => {
 
   it("still mutes for the clown trap, even for a member who may react", async () => {
     const userId = REACT_USER + 6;
-    const bot = buildReactionBot(THRESHOLDS.react);
+    const bot = await buildReactionBot(THRESHOLDS.react);
 
     await bot.handleUpdate(reactionUpdate(userId, MSG_ID, clown));
 
@@ -1902,5 +2038,52 @@ describe("reaction gate", () => {
       Math.floor(Date.now() / 1000)
     );
     expect(calledMethods()).not.toContain("deleteMessageReaction");
+  });
+
+  it("removes the banned member's recent reactions in the affected chat after a restart", async () => {
+    const userId = REACT_USER + 8;
+    const date = Math.floor(Date.now() / 1000);
+    const db = makeHistoryDb();
+    const bot = await buildReactionBot(1, [], db);
+
+    await bot.handleUpdate(reactionUpdate(userId, MSG_ID, thumbsUp, { date: date - 3601 }));
+    await bot.handleUpdate(reactionUpdate(userId, MSG_ID + 1, thumbsUp, { date: date - 3600 }));
+    await bot.handleUpdate(reactionUpdate(userId, MSG_ID + 2, thumbsUp, {
+      old: [{ type: "emoji", emoji: "🔥" }],
+      date: date - 1,
+    }));
+    await bot.handleUpdate(reactionUpdate(userId, MSG_ID + 3, thumbsUp, {
+      chatId: CHAT_ID - 1,
+      date: date - 1,
+    }));
+    await bot.handleUpdate(reactionUpdate(userId + 1, MSG_ID + 4, thumbsUp, { date: date - 1 }));
+    await bot.handleUpdate(reactionUpdate(userId, MSG_ID + 5, thumbsUp, { date: date - 2 }));
+    await bot.handleUpdate(reactionUpdate(userId, MSG_ID + 5, [], { old: thumbsUp, date: date - 1 }));
+
+    const restarted = await buildReactionBot(1, [], db);
+    await restarted.handleUpdate(memberUpdate(userId, date, "left"));
+    expect(capturedCalls).toEqual([]);
+    await restarted.handleUpdate(memberUpdate(userId, date));
+
+    expect(capturedCalls).toEqual([MSG_ID + 1, MSG_ID + 2].map((message_id) => ({
+      method: "deleteMessageReaction",
+      body: { chat_id: CHAT_ID, user_id: userId, message_id },
+    })));
+  });
+
+  it("also removes a pre-ban reaction when its update arrives after the ban", async () => {
+    const userId = REACT_USER + 10;
+    const date = Math.floor(Date.now() / 1000);
+    const bot = await buildReactionBot(1);
+
+    await bot.handleUpdate(memberUpdate(userId, date));
+    await bot.handleUpdate(reactionUpdate(userId, MSG_ID, thumbsUp, { date: date - 1 }));
+    await bot.handleUpdate(reactionUpdate(userId, MSG_ID + 1, thumbsUp, { date: date + 1 }));
+    await bot.handleUpdate(reactionUpdate(userId, MSG_ID + 1, thumbsUp, { date: date - 1 }));
+
+    expect(capturedCalls).toEqual([{
+      method: "deleteMessageReaction",
+      body: { chat_id: CHAT_ID, user_id: userId, message_id: MSG_ID },
+    }]);
   });
 });
