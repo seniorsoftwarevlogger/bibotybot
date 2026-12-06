@@ -14,6 +14,8 @@ import {
 } from "./src/lib.ts";
 import { setupBoosts } from "./src/boosts.ts";
 import { classifyMessageOpenAI } from "./src/openaiClassifier.ts";
+import { spamLearningChats, startDeletedSpamLearning } from "./src/deletedSpamLearning.ts";
+import { loadSpamExamples } from "./src/spamExamples.ts";
 import { initSpamShadow, logSpamShadow } from "./src/spamShadow.ts";
 import { initPromote, rememberUser, setupPromote } from "./src/promote.ts";
 import { setupUnban } from "./src/unban.ts";
@@ -94,6 +96,10 @@ const reactionHistory = await initReactionHistory(mongo.db());
 // Store Jev shadow-mode comparisons for offline evaluation. Defaults to the
 // database from MONGODB_URI, the only one this user is allowed to write to.
 initSpamShadow(mongo.db(process.env.JEV_SHADOW_DB));
+const learningChats = spamLearningChats(process.env.SPAM_LEARNING_CHATS);
+const spamExamples = await loadSpamExamples(
+  process.env.SPAM_GITHUB_TOKEN ? undefined : process.env.SPAM_EXAMPLES_DIR
+);
 
 // const storage = new natural.StorageBackend(natural.STORAGE_TYPES.MONGODB);
 
@@ -393,7 +399,7 @@ bot.on(message("text"), async (ctx, next) => {
 
 // Replace the existing isSpam function with this one
 async function isSpam(text: string): Promise<boolean> {
-  return await classifyMessageOpenAI(text);
+  return await classifyMessageOpenAI(text, undefined, spamExamples.forMessage(text));
 }
 
 // Emoji-flood strikes: the first hit is soft (rules message + a minute without
@@ -652,6 +658,17 @@ bot.launch(
   () => console.log("BOT STARTED")
 );
 
-// Enable graceful stop
-process.once("SIGINT", () => bot.stop("SIGINT"));
-process.once("SIGTERM", () => bot.stop("SIGTERM"));
+let stopSpamLearning: ReturnType<typeof startDeletedSpamLearning>;
+try {
+  stopSpamLearning = startDeletedSpamLearning(mongo.db(), spamExamples, learningChats);
+} catch (error) {
+  console.error("Could not start spam learning:", error instanceof Error ? error.message : "unknown error");
+}
+
+function stop(signal: string) {
+  void stopSpamLearning?.().catch(() => console.error("Could not close the Telegram admin session"));
+  bot.stop(signal);
+}
+
+process.once("SIGINT", () => stop("SIGINT"));
+process.once("SIGTERM", () => stop("SIGTERM"));
