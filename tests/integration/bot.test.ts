@@ -1265,6 +1265,31 @@ describe("edited messages", () => {
     expect(modLog?.body.text).toContain("Блокировка");
   });
 
+  it("archives and logs a removal in the private quarantine channel", async () => {
+    const quarantineId = -1009876543210;
+    vi.stubEnv("QUARANTINE_CHAT_ID", String(quarantineId));
+    vi.stubEnv("MOD_CHAT_ID", undefined);
+
+    try {
+      const bot = buildEditGateBot(0);
+      await bot.handleUpdate(
+        makeEditedUpdate(8003, "See https://example.com", [
+          { type: "url", offset: 4, length: 19 },
+        ])
+      );
+
+      const copy = capturedCalls.find((call) => call.method === "copyMessage");
+      expect(copy?.body).toMatchObject({ chat_id: quarantineId, message_id: MSG_ID });
+      expect(calledMethods()).toContain("deleteMessage");
+      const modLog = capturedCalls.find(
+        (call) => call.method === "sendMessage" && call.body.chat_id === quarantineId
+      );
+      expect(modLog?.body.text).toContain("https://t.me/c/9876543210/999");
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it("an edit without links passes untouched", async () => {
     const userId = 8002;
     const bot = buildEditGateBot(0);

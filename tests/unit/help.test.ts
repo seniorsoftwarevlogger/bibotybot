@@ -1,6 +1,5 @@
 import { describe, it, expect } from "vitest";
 import { helpText, rulesList, rulesText } from "../../src/help.ts";
-import { QUARANTINE_CHAT } from "../../src/lib.ts";
 import { EMOJI_LIMIT, RANKS, THRESHOLDS } from "../../src/permissions.ts";
 
 describe("rulesText", () => {
@@ -11,7 +10,7 @@ describe("rulesText", () => {
     expect(text).toContain(`после ${THRESHOLDS.link} сообщений`);
     expect(text).toContain(`после ${THRESHOLDS.media} сообщений или за буст канала (ранг\u00A0MB)`);
     expect(text).toContain(`${EMOJI_LIMIT} кастомных эмодзи`);
-    expect(text).toContain(QUARANTINE_CHAT);
+    expect(text).toContain("@ssv_purge");
     expect(text).toContain("/stat");
   });
 

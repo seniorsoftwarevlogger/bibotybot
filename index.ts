@@ -23,6 +23,7 @@ import { setupJoinGate } from "./src/joinGate.ts";
 import { setupHelp } from "./src/help.ts";
 import { initUnlocks, setupUnlocks } from "./src/unlocks.ts";
 import { setupModLog } from "./src/modLog.ts";
+import { quarantineChat, quarantineLabel } from "./src/quarantine.ts";
 import { setupReactionGate } from "./src/reactionGate.ts";
 import { initReactionHistory } from "./src/reactionHistory.ts";
 import {
@@ -287,7 +288,7 @@ bot.use(async (ctx, next) => {
 
   deleteMessage(
     ctx,
-    `Под каналом писать нельзя \nТекст поста перемещен в крантин @ssv_purge`
+    `Под каналом писать нельзя \nТекст поста перемещен в карантин ${quarantineLabel()}`
   );
 });
 bot.use(async (ctx, next) => {
@@ -392,7 +393,7 @@ bot.on(message("text"), async (ctx, next) => {
     ctx,
     "Ссылки за буст канала https://t.me/boost/seniorsoftwarevlogger " +
       "или за доллар https://boosty.to/seniorsoftwarevlogger " +
-      "\nТекст поста перемещен в карантин @ssv_purge"
+      `\nТекст поста перемещен в карантин ${quarantineLabel()}`
   );
   return;
 });
@@ -434,7 +435,7 @@ bot.on(message("text"), async (ctx, next) => {
     );
     deleteMessage(
       ctx,
-      "Снова больше 5 кастомных эмодзи в течение часа — блокировка.\nТекст поста перемещен в карантин @ssv_purge"
+      `Снова больше 5 кастомных эмодзи в течение часа — блокировка.\nТекст поста перемещен в карантин ${quarantineLabel()}`
     );
     return;
   }
@@ -445,7 +446,7 @@ bot.on(message("text"), async (ctx, next) => {
     ctx,
     [
       "Правила чата: в одном сообщении не больше 5 кастомных эмодзи.",
-      "Сообщение удалено и перемещено в карантин @ssv_purge.",
+      `Сообщение удалено и перемещено в карантин ${quarantineLabel()}.`,
       "Реакции отключены на 1 минуту. Повторное нарушение в течение часа — блокировка.",
     ].join("\n"),
     { mute: false }
@@ -514,7 +515,7 @@ bot.action(/del:/, async (ctx) => {
 
   if (votesParsed.length >= 3) {
     try {
-      await ctx.telegram.copyMessage("@ssv_purge", chatId, parseInt(messageId));
+      await ctx.telegram.copyMessage(quarantineChat(), chatId, parseInt(messageId));
       // todo: add to the classifier store
 
       await ctx.deleteMessage(parseInt(messageId));

@@ -1,5 +1,6 @@
 import type { Telegraf } from "telegraf";
-import { QUARANTINE_CHAT, unbanUser } from "./lib.ts";
+import { unbanUser } from "./lib.ts";
+import { quarantineChat, quarantineMessageLink } from "./quarantine.ts";
 import { isAdmin } from "./promote.ts";
 
 // Automated moderation actions (blocks, mutes) are announced to the mod chat
@@ -24,7 +25,7 @@ const REASON_LIMIT = 160;
 
 // Read lazily: dotenv.config() runs after this module is evaluated.
 export function modLogChat(): string | number {
-  return process.env.MOD_CHAT_ID || QUARANTINE_CHAT;
+  return process.env.MOD_CHAT_ID || quarantineChat();
 }
 
 function truncate(text: string, max: number): string {
@@ -75,8 +76,8 @@ export function formatModAction({
   const lines = [ACTION_TITLES[action], who, `Чат: ${chatTitle ?? "—"} (${chatId})`];
   if (reason) lines.push(`Причина: ${truncate(reason, REASON_LIMIT)}`);
   if (quarantineMessageId) {
-    const quarantine = QUARANTINE_CHAT.replace(/^@/, "");
-    lines.push(`Карантин: https://t.me/${quarantine}/${quarantineMessageId}`);
+    const link = quarantineMessageLink(quarantineMessageId);
+    if (link) lines.push(`Карантин: ${link}`);
   }
   return lines.join("\n");
 }
