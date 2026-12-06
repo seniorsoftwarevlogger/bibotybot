@@ -24,8 +24,13 @@ BOT_TOKEN=
 
 ```
 SENTRY_DSN=
-MOD_CHAT_ID=        # chat for moderation-action notifications, defaults to @ssv_purge
+QUARANTINE_CHAT_ID= # numeric Bot API chat ID for a private channel, defaults to @ssv_purge
+MOD_CHAT_ID=        # moderation-action notifications, defaults to the quarantine chat
 ```
+
+For a private quarantine channel, give the bot the administrator permission to
+post messages. For a post link such as `https://t.me/c/1234567890/42`, set
+`QUARANTINE_CHAT_ID=-1001234567890`.
 
 ### Spam classifier (Jev shadow mode)
 
@@ -98,7 +103,7 @@ are reloaded after a restart.
 
 2. **Edited messages are re-checked**: the link, spam, emoji and media gates run on edits too, so posting clean text and editing the links in afterwards no longer bypasses moderation.
 
-3. **Mod log with one-click unban**: every automated restriction (block, 24h mute) is announced to the mod chat (`MOD_CHAT_ID`, defaults to `@ssv_purge`) with the user, chat, reason and a link to the quarantined copy. Notifications about users carry a "Снять ограничения" button — admins of the affected chat press it to lift the restriction; the message is then updated with who did it.
+3. **Mod log with one-click unban**: every automated restriction (block, 24h mute) is announced to the mod chat (`MOD_CHAT_ID`, defaults to the quarantine chat) with the user, chat, reason and a link to the quarantined copy. Notifications about users carry a "Снять ограничения" button — admins of the affected chat press it to lift the restriction; the message is then updated with who did it.
 
 4. **Admin bans**. When an admin bans a member in one of the managed chats via the Telegram UI, the ban is automatically replicated to the other managed chats. In each chat that delivers a ban update, the bot also removes the member's reactions from the preceding hour. It records reaction and ban timestamps in the `reaction_history` collection in `MONGODB_URI`, with a one-hour TTL. Reaction cleanup requires the Delete Messages administrator permission and covers reactions Telegram attributes to a user in the group's updates.
 

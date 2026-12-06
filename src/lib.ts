@@ -1,7 +1,5 @@
 import { modTargetFromMessage, notifyModAction } from "./modLog.ts";
-
-// Deleted messages are copied here before removal, so admins can review them.
-export const QUARANTINE_CHAT = "@ssv_purge";
+import { quarantineChat } from "./quarantine.ts";
 
 const ALL_MESSAGES_OFF = {
   can_send_messages: false,
@@ -171,7 +169,7 @@ export function deleteMessage(ctx, warningMessage, { mute = true }: { mute?: boo
   const userId = ctx.message.from?.id;
 
   return ctx.telegram
-    .copyMessage(QUARANTINE_CHAT, ctx.chat.id, ctx.message.message_id, {
+    .copyMessage(quarantineChat(), ctx.chat.id, ctx.message.message_id, {
       disable_notification: true,
     })
     .then((copy) =>

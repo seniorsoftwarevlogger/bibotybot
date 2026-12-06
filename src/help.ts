@@ -1,6 +1,6 @@
 import type { Telegraf } from "telegraf";
-import { QUARANTINE_CHAT } from "./lib.ts";
 import { BOOST_RANK, EMOJI_LIMIT, RANKS, THRESHOLDS } from "./permissions.ts";
+import { quarantineLabel } from "./quarantine.ts";
 
 // The bot's front door. Members had no way to read the rules except by
 // breaking one, and a private chat with the bot answered with a raw JSON dump
@@ -32,7 +32,7 @@ export function rulesText(chatTitle?: string): string {
     "",
     ...rulesList(),
     "",
-    `Удалённые сообщения попадают в карантин ${QUARANTINE_CHAT}.`,
+    `Удалённые сообщения попадают в карантин ${quarantineLabel()}.`,
     "",
     `Ранги за сообщения: ${rankLine}.`,
     "Ваш прогресс: /stat",
