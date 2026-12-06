@@ -51,6 +51,44 @@ Check a single message manually:
 npm run jev -- "текст сообщения"
 ```
 
+### Spam fingerprints from admin deletions
+
+Telegram's [Bot API](https://core.telegram.org/bots/api#update) does not report
+manual deletions in channels and supergroups. An optional [MTProto admin
+session](https://docs.teleproto.dev/authentication) reads their [Recent
+Actions](https://core.telegram.org/api/recent-actions) every 30 seconds. Set
+these variables on one bot instance. The Telegram user must be an admin of
+each listed channel or supergroup. To watch a channel's comments, list its
+discussion group as well as the channel itself.
+
+```dotenv
+SPAM_LEARNING_CHATS=@public_channel,-1001234567890
+TELEGRAM_API_ID=
+TELEGRAM_API_HASH=
+TELEGRAM_ADMIN_SESSION= # exported StringSession for the admin user
+OPENAI_API_KEY=
+SPAM_GITHUB_TOKEN=      # read and write access to repository contents and pull requests
+SPAM_GITHUB_REPO=seniorsoftwarevlogger/bibotybot
+SPAM_GITHUB_BASE=master
+```
+
+On the first successful poll of each chat, the bot starts from the latest
+entry. It stores its position in MongoDB (`spam_deletion_checkpoints`) and
+resumes after a restart while the events are still available in Recent Actions.
+Bot deletions and messages without text or captions are skipped. OpenAI reviews
+only the deleted text or caption and any hidden link targets. Only a clear
+spam verdict produces a SHA-256 fingerprint. The PR contains the hash alone
+and can be reviewed and merged by a maintainer. The bot loads merged fingerprints
+from `spam-fingerprints/` when the updated checkout is deployed or restarted.
+
+For immediate local updates, leave `SPAM_GITHUB_TOKEN` unset and set
+`SPAM_FINGERPRINT_DIR` to a directory on a persistent volume outside the checkout.
+The bot stores one hash per file and reloads the files at startup. Both modes
+match the whole text or caption after Unicode and whitespace normalization,
+including hidden link targets. Duplicate spam in groups follows the existing
+spam removal path. Matching posts in listed channels are deleted when the bot
+has the Delete Messages permission.
+
 ## Features
 
 1. **Join gate**: the gate only arms when someone joins (the `chat_member` update, or the "X joined the group" service message) and fires on the member's **first message**: the message is quarantined, the captcha — a reply in the same thread with the chat rules and a "Я не бот ✅" button — replaces it, and the member is restricted until they press the button. Replying in the same thread keeps the captcha visible in the channel discussion's comment UI, which is the only place a comments-only member ever looks. Further messages are held silently while the captcha is unanswered, though spam among them is still removed and blocked — being able to post at all means the restriction never landed; a pass restores the chat's default permissions and the captcha turns into a short-lived "Проверка пройдена" note. Nobody is ever kicked: members who never write are never touched, lurkers included. The gate is skipped for established members (5+ messages), the family, bots, and boosted members. A first message the spam classifier rejects never gets a banner at all: the gate hands it to the spam check first, so the message is removed, the sender blocked and the block logged, instead of leaving a captcha in the thread that nobody will ever press. The restriction self-expires, so a bot crash can never leave anyone muted forever.

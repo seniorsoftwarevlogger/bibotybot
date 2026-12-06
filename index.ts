@@ -14,6 +14,8 @@ import {
 } from "./src/lib.ts";
 import { setupBoosts } from "./src/boosts.ts";
 import { classifyMessageOpenAI } from "./src/openaiClassifier.ts";
+import { spamLearningChats, startDeletedSpamLearning } from "./src/deletedSpamLearning.ts";
+import { botSpamContent, loadSpamFingerprints } from "./src/spamFingerprints.ts";
 import { initSpamShadow, logSpamShadow } from "./src/spamShadow.ts";
 import { initPromote, rememberUser, setupPromote } from "./src/promote.ts";
 import { setupUnban } from "./src/unban.ts";
@@ -94,6 +96,10 @@ const reactionHistory = await initReactionHistory(mongo.db());
 // Store Jev shadow-mode comparisons for offline evaluation. Defaults to the
 // database from MONGODB_URI, the only one this user is allowed to write to.
 initSpamShadow(mongo.db(process.env.JEV_SHADOW_DB));
+const learningChats = spamLearningChats(process.env.SPAM_LEARNING_CHATS);
+const spamFingerprints = await loadSpamFingerprints(
+  process.env.SPAM_GITHUB_TOKEN ? undefined : process.env.SPAM_FINGERPRINT_DIR
+);
 
 // const storage = new natural.StorageBackend(natural.STORAGE_TYPES.MONGODB);
 
@@ -254,6 +260,27 @@ setupModLog(bot, {
   // without this the cached verdict blocks the member again on their next
   // message, one second after the button was pressed.
   onUnban: (_chatId, userId, adminId) => clearAccount(userId, adminId),
+});
+
+// Known spam takes the same moderation path even for a previously cleared sender
+// and for captions, before a quarantine or link rule can hide the match.
+bot.use(async (ctx, next) => {
+  const message = ctx.message;
+  if (!message || (message.chat.type !== "group" && message.chat.type !== "supergroup")) return next();
+  if (!("text" in message || "caption" in message)) return next();
+  if (!spamFingerprints.matches(botSpamContent(message))) return next();
+  await removeSpam(ctx);
+});
+
+bot.on(["channel_post", "edited_channel_post"], async (ctx) => {
+  const post = ctx.channelPost ?? ctx.editedChannelPost;
+  if (!post || !("text" in post || "caption" in post)) return;
+  const username = post.chat.username?.toLowerCase();
+  if (!learningChats.includes(String(post.chat.id)) &&
+    !(username && (learningChats.includes(`@${username}`) || learningChats.includes(username)))) return;
+  if (spamFingerprints.matches(botSpamContent(post))) {
+    await ctx.telegram.deleteMessage(post.chat.id, post.message_id);
+  }
 });
 
 // The profile gate runs before the join gate: an account that looks like a bot
@@ -482,11 +509,18 @@ async function handleSpam(ctx): Promise<boolean> {
     return false;
   }
 
-  await blockUser(ctx.telegram, ctx.chat.id, ctx.message.from.id).catch((error) => {
-    console.error("Error blocking user:", error);
-  });
-  await deleteMessage(ctx, "Сообщение похожее на спам было удалено.");
+  await removeSpam(ctx);
   return true;
+}
+
+async function removeSpam(ctx) {
+  const userId = ctx.message.from?.id;
+  if (userId) {
+    await blockUser(ctx.telegram, ctx.chat.id, userId).catch((error) => {
+      console.error("Error blocking user:", error);
+    });
+  }
+  await deleteMessage(ctx, "Сообщение похожее на спам было удалено.");
 }
 
 bot.on(message("text"), async (ctx, next) => {
@@ -643,6 +677,7 @@ bot.launch(
       "chat_member",
       "message",
       "edited_message",
+      ...(learningChats.length ? ["channel_post", "edited_channel_post"] as const : []),
       "callback_query",
       "message_reaction",
       "chat_boost",
@@ -652,6 +687,17 @@ bot.launch(
   () => console.log("BOT STARTED")
 );
 
-// Enable graceful stop
-process.once("SIGINT", () => bot.stop("SIGINT"));
-process.once("SIGTERM", () => bot.stop("SIGTERM"));
+let stopSpamLearning: ReturnType<typeof startDeletedSpamLearning>;
+try {
+  stopSpamLearning = startDeletedSpamLearning(mongo.db(), spamFingerprints, learningChats);
+} catch (error) {
+  console.error("Could not start spam learning:", error instanceof Error ? error.message : "unknown error");
+}
+
+function stop(signal: string) {
+  void stopSpamLearning?.().catch(() => console.error("Could not close the Telegram admin session"));
+  bot.stop(signal);
+}
+
+process.once("SIGINT", () => stop("SIGINT"));
+process.once("SIGTERM", () => stop("SIGTERM"));
