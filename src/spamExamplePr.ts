@@ -1,3 +1,5 @@
+import type { SpamExample } from "./spamExamples.ts";
+
 const baseUrl = "https://api.github.com/repos/";
 
 export function githubSpamPublisher({
@@ -30,9 +32,9 @@ export function githubSpamPublisher({
     });
   }
 
-  return async (fingerprint: string) => {
-    const branch = `spam-fingerprint/${fingerprint}`;
-    const file = `/contents/spam-fingerprints/${fingerprint}.sha256`;
+  return async ({ id, text }: SpamExample) => {
+    const branch = `spam-example/${id}`;
+    const file = `/contents/spam-examples/${id}.json`;
     const query = `/pulls?${new URLSearchParams({ state: "all", head: `${owner}:${branch}`, base, per_page: "1" })}`;
 
     async function hasPullRequest() {
@@ -44,7 +46,7 @@ export function githubSpamPublisher({
     if (await hasPullRequest()) return;
     const onBase = await github(`${file}?ref=${encodeURIComponent(base)}`);
     if (onBase.ok) return;
-    if (onBase.status !== 404) throw new Error(`GitHub fingerprint lookup failed (${onBase.status})`);
+    if (onBase.status !== 404) throw new Error(`GitHub spam example lookup failed (${onBase.status})`);
 
     const ref = await github(`/git/ref/heads/${baseRef}`);
     if (!ref.ok) throw new Error(`GitHub base branch lookup failed (${ref.status})`);
@@ -58,22 +60,22 @@ export function githubSpamPublisher({
     const branchFile = `${file}?ref=${encodeURIComponent(branch)}`;
     const alreadyWritten = await github(branchFile);
     if (!alreadyWritten.ok) {
-      if (alreadyWritten.status !== 404) throw new Error(`GitHub branch fingerprint lookup failed (${alreadyWritten.status})`);
+      if (alreadyWritten.status !== 404) throw new Error(`GitHub branch spam example lookup failed (${alreadyWritten.status})`);
       const commit = await github(file, "PUT", {
         branch,
-        message: "chore: add a spam fingerprint",
-        content: Buffer.from(`${fingerprint}\n`).toString("base64"),
+        message: "chore: add a spam example",
+        content: Buffer.from(`${JSON.stringify(text)}\n`).toString("base64"),
       });
       if (!commit.ok && !(await github(branchFile)).ok) {
-        throw new Error(`GitHub fingerprint commit failed (${commit.status})`);
+        throw new Error(`GitHub spam example commit failed (${commit.status})`);
       }
     }
 
     const pr = await github("/pulls", "POST", {
-      title: `chore: add spam fingerprint ${fingerprint.slice(0, 12)}`,
+      title: `chore: add spam example ${id.slice(0, 12)}`,
       head: branch,
       base,
-      body: "OpenAI identified a message removed by a Telegram admin as spam. This change adds its normalized content hash to the bot's spam filter.",
+      body: "OpenAI identified a message removed by a Telegram admin as spam. The classifier will use this example to recognize similar messages after the updated bot is deployed.",
     });
     if (!pr.ok && !(await hasPullRequest())) throw new Error(`GitHub PR creation failed (${pr.status})`);
   };

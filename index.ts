@@ -15,7 +15,7 @@ import {
 import { setupBoosts } from "./src/boosts.ts";
 import { classifyMessageOpenAI } from "./src/openaiClassifier.ts";
 import { spamLearningChats, startDeletedSpamLearning } from "./src/deletedSpamLearning.ts";
-import { botSpamContent, loadSpamFingerprints } from "./src/spamFingerprints.ts";
+import { loadSpamExamples } from "./src/spamExamples.ts";
 import { initSpamShadow, logSpamShadow } from "./src/spamShadow.ts";
 import { initPromote, rememberUser, setupPromote } from "./src/promote.ts";
 import { setupUnban } from "./src/unban.ts";
@@ -97,8 +97,8 @@ const reactionHistory = await initReactionHistory(mongo.db());
 // database from MONGODB_URI, the only one this user is allowed to write to.
 initSpamShadow(mongo.db(process.env.JEV_SHADOW_DB));
 const learningChats = spamLearningChats(process.env.SPAM_LEARNING_CHATS);
-const spamFingerprints = await loadSpamFingerprints(
-  process.env.SPAM_GITHUB_TOKEN ? undefined : process.env.SPAM_FINGERPRINT_DIR
+const spamExamples = await loadSpamExamples(
+  process.env.SPAM_GITHUB_TOKEN ? undefined : process.env.SPAM_EXAMPLES_DIR
 );
 
 // const storage = new natural.StorageBackend(natural.STORAGE_TYPES.MONGODB);
@@ -262,27 +262,6 @@ setupModLog(bot, {
   onUnban: (_chatId, userId, adminId) => clearAccount(userId, adminId),
 });
 
-// Known spam takes the same moderation path even for a previously cleared sender
-// and for captions, before a quarantine or link rule can hide the match.
-bot.use(async (ctx, next) => {
-  const message = ctx.message;
-  if (!message || (message.chat.type !== "group" && message.chat.type !== "supergroup")) return next();
-  if (!("text" in message || "caption" in message)) return next();
-  if (!spamFingerprints.matches(botSpamContent(message))) return next();
-  await removeSpam(ctx);
-});
-
-bot.on(["channel_post", "edited_channel_post"], async (ctx) => {
-  const post = ctx.channelPost ?? ctx.editedChannelPost;
-  if (!post || !("text" in post || "caption" in post)) return;
-  const username = post.chat.username?.toLowerCase();
-  if (!learningChats.includes(String(post.chat.id)) &&
-    !(username && (learningChats.includes(`@${username}`) || learningChats.includes(username)))) return;
-  if (spamFingerprints.matches(botSpamContent(post))) {
-    await ctx.telegram.deleteMessage(post.chat.id, post.message_id);
-  }
-});
-
 // The profile gate runs before the join gate: an account that looks like a bot
 // is blocked rather than greeted with a captcha nobody will ever press, and a
 // clean newcomer reaches the captcha with their verdict already cached.
@@ -420,7 +399,7 @@ bot.on(message("text"), async (ctx, next) => {
 
 // Replace the existing isSpam function with this one
 async function isSpam(text: string): Promise<boolean> {
-  return await classifyMessageOpenAI(text);
+  return await classifyMessageOpenAI(text, undefined, spamExamples.forMessage(text));
 }
 
 // Emoji-flood strikes: the first hit is soft (rules message + a minute without
@@ -509,18 +488,11 @@ async function handleSpam(ctx): Promise<boolean> {
     return false;
   }
 
-  await removeSpam(ctx);
-  return true;
-}
-
-async function removeSpam(ctx) {
-  const userId = ctx.message.from?.id;
-  if (userId) {
-    await blockUser(ctx.telegram, ctx.chat.id, userId).catch((error) => {
-      console.error("Error blocking user:", error);
-    });
-  }
+  await blockUser(ctx.telegram, ctx.chat.id, ctx.message.from.id).catch((error) => {
+    console.error("Error blocking user:", error);
+  });
   await deleteMessage(ctx, "Сообщение похожее на спам было удалено.");
+  return true;
 }
 
 bot.on(message("text"), async (ctx, next) => {
@@ -677,7 +649,6 @@ bot.launch(
       "chat_member",
       "message",
       "edited_message",
-      ...(learningChats.length ? ["channel_post", "edited_channel_post"] as const : []),
       "callback_query",
       "message_reaction",
       "chat_boost",
@@ -689,7 +660,7 @@ bot.launch(
 
 let stopSpamLearning: ReturnType<typeof startDeletedSpamLearning>;
 try {
-  stopSpamLearning = startDeletedSpamLearning(mongo.db(), spamFingerprints, learningChats);
+  stopSpamLearning = startDeletedSpamLearning(mongo.db(), spamExamples, learningChats);
 } catch (error) {
   console.error("Could not start spam learning:", error instanceof Error ? error.message : "unknown error");
 }

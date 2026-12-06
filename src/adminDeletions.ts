@@ -2,7 +2,7 @@ import { Api, TelegramClient } from "teleproto";
 import { Logger, LogLevel } from "teleproto/extensions/Logger";
 import { StringSession } from "teleproto/sessions";
 import { getPeerId } from "teleproto/Utils";
-import { type SpamContent } from "./spamFingerprints.ts";
+import { type SpamContent } from "./spamExamples.ts";
 
 const pageSize = 100;
 const callOptions = { timeout: 15_000 };
@@ -18,9 +18,11 @@ export function deletedSpamContent(event: Api.ChannelAdminLogEvent, users: Admin
 
   return {
     text: message.message,
-    links: (message.entities ?? []).flatMap((entity) =>
-      entity instanceof Api.MessageEntityTextUrl ? [entity.url] : []
-    ),
+    links: (message.entities ?? []).flatMap((entity) => {
+      if (entity instanceof Api.MessageEntityTextUrl) return [entity.url];
+      if (entity instanceof Api.MessageEntityUrl) return [message.message.slice(entity.offset, entity.offset + entity.length)];
+      return [];
+    }),
   };
 }
 

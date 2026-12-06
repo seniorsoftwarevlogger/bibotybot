@@ -51,7 +51,7 @@ Check a single message manually:
 npm run jev -- "текст сообщения"
 ```
 
-### Spam fingerprints from admin deletions
+### Spam examples from admin deletions
 
 Telegram's [Bot API](https://core.telegram.org/bots/api#update) does not report
 manual deletions in channels and supergroups. An optional [MTProto admin
@@ -76,18 +76,21 @@ On the first successful poll of each chat, the bot starts from the latest
 entry. It stores its position in MongoDB (`spam_deletion_checkpoints`) and
 resumes after a restart while the events are still available in Recent Actions.
 Bot deletions and messages without text or captions are skipped. OpenAI reviews
-only the deleted text or caption and any hidden link targets. Only a clear
-spam verdict produces a SHA-256 fingerprint. The PR contains the hash alone
-and can be reviewed and merged by a maintainer. The bot loads merged fingerprints
-from `spam-fingerprints/` when the updated checkout is deployed or restarted.
+the deleted post and the version that would go in the dataset, with links,
+usernames, emails, and phone numbers masked. A clear verdict opens a PR with the
+example text in `spam-examples/`. Each PR adds one example file, so separate
+proposals can be merged independently. The current examples are in
+`spam-examples/seed.json`.
+
+When the updated repository is deployed, the production OpenAI classifier
+uses those examples and up to eight relevant additions to recognize variants.
+The classifier selects additions by word overlap and uses the model to make
+the spam decision.
 
 For immediate local updates, leave `SPAM_GITHUB_TOKEN` unset and set
-`SPAM_FINGERPRINT_DIR` to a directory on a persistent volume outside the checkout.
-The bot stores one hash per file and reloads the files at startup. Both modes
-match the whole text or caption after Unicode and whitespace normalization,
-including hidden link targets. Duplicate spam in groups follows the existing
-spam removal path. Matching posts in listed channels are deleted when the bot
-has the Delete Messages permission.
+`SPAM_EXAMPLES_DIR` to a directory on a persistent volume outside the checkout.
+The examples are available to the classifier as soon as they are saved and
+are reloaded after a restart.
 
 ## Features
 

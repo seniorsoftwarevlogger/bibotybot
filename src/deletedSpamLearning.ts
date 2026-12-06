@@ -1,23 +1,23 @@
 import { Long, type Db } from "mongodb";
 import { telegramAdminDeletions } from "./adminDeletions.ts";
 import { classifyDeletedSpam } from "./openaiClassifier.ts";
-import { githubSpamPublisher } from "./spamFingerprintPr.ts";
-import { spamFingerprint, type loadSpamFingerprints, type SpamContent } from "./spamFingerprints.ts";
+import { githubSpamPublisher } from "./spamExamplePr.ts";
+import { prepareSpamExample, type loadSpamExamples, type SpamContent, type SpamExample } from "./spamExamples.ts";
 
-type Fingerprints = Awaited<ReturnType<typeof loadSpamFingerprints>>;
+type SpamExamples = Awaited<ReturnType<typeof loadSpamExamples>>;
 const pollInterval = 30_000;
 
-export async function reviewDeletedPosts({ events, fingerprints, classify, publish, checkpoint }: {
+export async function reviewDeletedPosts({ events, examples, classify, publish, checkpoint }: {
   events: { id: string; content: SpamContent | null }[];
-  fingerprints: Pick<Fingerprints, "has">;
-  classify: (content: SpamContent) => Promise<boolean>;
-  publish: (fingerprint: string) => Promise<void>;
+  examples: Pick<SpamExamples, "has">;
+  classify: (content: SpamContent, example: string) => Promise<boolean>;
+  publish: (example: SpamExample) => Promise<void>;
   checkpoint: (id: string) => Promise<void>;
 }) {
   for (const { id, content } of events) {
     if (content) {
-      const hash = spamFingerprint(content);
-      if (hash && !fingerprints.has(hash) && await classify(content)) await publish(hash);
+      const example = prepareSpamExample(content);
+      if (example.text && !examples.has(example.id) && await classify(content, example.text)) await publish(example);
     }
     await checkpoint(id);
   }
@@ -27,7 +27,7 @@ export function spamLearningChats(setting = "") {
   return [...new Set(setting.split(",").map((chat) => chat.trim().toLowerCase()).filter(Boolean))];
 }
 
-export function startDeletedSpamLearning(db: Db, fingerprints: Fingerprints, chats: string[]) {
+export function startDeletedSpamLearning(db: Db, examples: SpamExamples, chats: string[]) {
   const env = process.env;
   if (!chats.length) return;
 
@@ -37,8 +37,8 @@ export function startDeletedSpamLearning(db: Db, fingerprints: Fingerprints, cha
   if (!Number.isSafeInteger(apiId) || apiId <= 0 || !apiHash || !session || !env.OPENAI_API_KEY) {
     throw new Error("Spam learning requires TELEGRAM_API_ID, TELEGRAM_API_HASH, TELEGRAM_ADMIN_SESSION and OPENAI_API_KEY");
   }
-  if (!env.SPAM_GITHUB_TOKEN && !env.SPAM_FINGERPRINT_DIR) {
-    throw new Error("Spam learning requires SPAM_GITHUB_TOKEN or SPAM_FINGERPRINT_DIR");
+  if (!env.SPAM_GITHUB_TOKEN && !env.SPAM_EXAMPLES_DIR) {
+    throw new Error("Spam learning requires SPAM_GITHUB_TOKEN or SPAM_EXAMPLES_DIR");
   }
 
   const publish = env.SPAM_GITHUB_TOKEN
@@ -47,9 +47,9 @@ export function startDeletedSpamLearning(db: Db, fingerprints: Fingerprints, cha
       repository: env.SPAM_GITHUB_REPO || "seniorsoftwarevlogger/bibotybot",
       base: env.SPAM_GITHUB_BASE || "master",
     })
-    : fingerprints.save;
+    : examples.save;
   // MongoDB keeps only the last event ID for each chat. Message content is
-  // fetched from Telegram's recent actions when needed and stays in memory.
+  // fetched from Telegram's recent actions. Only approved examples are saved.
   const checkpoints = db.collection<{ _id: string; eventId: Long }>("spam_deletion_checkpoints");
   const telegram = telegramAdminDeletions({ apiId, apiHash, session });
   let stopped = false;
@@ -72,7 +72,7 @@ export function startDeletedSpamLearning(db: Db, fingerprints: Fingerprints, cha
           }
           await reviewDeletedPosts({
             events: await telegram.since(chat, saved.eventId.toString()),
-            fingerprints,
+            examples,
             classify: classifyDeletedSpam,
             publish,
             async checkpoint(id) {
