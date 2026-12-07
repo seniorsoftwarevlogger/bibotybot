@@ -5,6 +5,8 @@ import type { SpamContent } from "./spamExamples.ts";
 
 dotenv.config();
 
+const luna = { model: "gpt-6-luna", reasoning_effort: "none" } as const;
+
 let _openai: OpenAI | null = null;
 function defaultClient(): OpenAI {
   if (!_openai) _openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
@@ -22,7 +24,7 @@ export async function classifyMessageOpenAI(
 
   try {
     const response = await client.chat.completions.create({
-      model: "gpt-4o-mini",
+      ...luna,
       messages: [
         {
           role: "system",
@@ -33,10 +35,7 @@ export async function classifyMessageOpenAI(
           content: JSON.stringify({ message, spamExamples: examples }),
         },
       ],
-      max_tokens: 1,
-      n: 1,
-      stop: null,
-      temperature: 0.5,
+      max_completion_tokens: 8,
     });
 
     const answer = response.choices[0].message.content?.trim().toLowerCase();
@@ -53,10 +52,9 @@ export async function classifyDeletedSpam(
   client: OpenAI = defaultClient()
 ): Promise<boolean> {
   const request: OpenAI.ChatCompletionCreateParamsNonStreaming & { store: false } = {
-    model: "gpt-4o-mini",
+    ...luna,
     store: false,
-    temperature: 0,
-    max_tokens: 32,
+    max_completion_tokens: 32,
     response_format: {
       type: "json_schema",
       json_schema: {
